@@ -2,6 +2,7 @@ import { myColor } from 'color'
 import { useEffect, useState } from 'react'
 import { useDispatch, useSelector } from 'react-redux'
 import { getErrorMessage } from 'helpers/getErrorMessage'
+import { compressImageFile, createDropboxSharedLink, uploadDataUrlToDropBox } from 'helpers/imageUploadHelper'
 import { getCompanies } from '../../redux/reducers/companyReducer'
 import PageLoading from 'widgets/PageLoading.tsx'
 import { addAuth, addDriver } from '../../redux/reducers/authReducer'
@@ -491,89 +492,6 @@ const Home = () => {
         }
     }
 
-    function generateFileName(dataUrl:string) {
-        const mime = dataUrl.match(/^data:(.*?);base64,/);
-
-        const ext = mime?.[1]?.split("/")[1] || "jpg";
-
-        return `${Date.now()}-${Math.random()
-            .toString(36)
-            .substring(2, 10)}.${ext}`;
-    }   
-
-    const upLoadBase64ToDropBox = async (dataUrl:string,accessToken:string) =>{
-        const base64Data = dataUrl.split(",")[1];
-        const fileName = generateFileName(dataUrl);
-        
-        const binaryString = window.atob(base64Data);
-        const bytes = new Uint8Array(binaryString.length);
-        for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-        }
-        const buffer = bytes.buffer;
-        
-        const response = await fetch(
-            "https://content.dropboxapi.com/2/files/upload",
-            {
-                method: "POST",
-                headers: {
-                    Authorization: `Bearer ${accessToken}`,
-                    "Content-Type": "application/octet-stream",
-                    "Dropbox-API-Arg": JSON.stringify({
-                        path: `/images/${fileName}`,
-                        mode: "add",
-                        autorename: true
-                    })
-                },
-                body: buffer
-            }
-        );
-
-        const data = await response.json();
-        if (!response.ok || data.error_summary) {
-            throw new Error(data.error_summary || "Lỗi tải ảnh lên Dropbox");
-        }
-        return data;
-    }
-
-    const handleShareLink = async (file_path:string,accessToken:string) => {
-        const response = await fetch(
-            "https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings",
-            {
-                method: "POST",
-                headers: {
-                    Authorization: `Bearer ${accessToken}`,
-                    "Content-Type": "application/json"
-                },
-                body: JSON.stringify({
-                    path: file_path,
-                    settings: {
-                        requested_visibility: "public"
-                    }
-                })
-            }
-        );
-        const data = await response.json();
-        if (!response.ok || !data?.url) {
-            if (data?.error?.['.tag'] === 'shared_link_already_exists') {
-                const listResponse = await fetch("https://api.dropboxapi.com/2/sharing/list_shared_links", {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${accessToken}`,
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({ path: file_path, direct_only: true })
-                });
-                const listData = await listResponse.json();
-                if (listData?.links && listData.links.length > 0) {
-                    return listData.links[0];
-                }
-            }
-            throw new Error(data?.error_summary || "Lỗi tạo đường dẫn ảnh Dropbox");
-        }
-        return data;
-    }   
-
     const runBackgroundUploadImages = async (lineId: number, lineName: string, images: string[]) => {
         try {
             const dropBoxAccessToken = await handleGetDropBoxAccessToken();
@@ -583,13 +501,13 @@ const Home = () => {
 
             const list_of_images_path = await Promise.all(
                 images.map(async (image: string) => {
-                    return await upLoadBase64ToDropBox(image, dropBoxAccessToken);
+                    return await uploadDataUrlToDropBox(image, dropBoxAccessToken);
                 })
             );
 
             const shared_links = await Promise.all(
                 list_of_images_path.map(async (item: any) => {
-                    return await handleShareLink(item.path_display, dropBoxAccessToken);
+                    return await createDropboxSharedLink(item.path_display, dropBoxAccessToken);
                 })
             );
 
@@ -636,11 +554,11 @@ const Home = () => {
             }
 
             const list_of_images_path = await Promise.all(capturedImages.map(async (image: string) => {
-                return await upLoadBase64ToDropBox(image, dropBoxAccessToken);
+                return await uploadDataUrlToDropBox(image, dropBoxAccessToken);
             }));
 
             const shared_links = await Promise.all(list_of_images_path.map(async (item: any) => {
-                return await handleShareLink(item.path_display, dropBoxAccessToken);
+                return await createDropboxSharedLink(item.path_display, dropBoxAccessToken);
             }));
 
             // Turn shared link to direct image URL
@@ -676,17 +594,18 @@ const Home = () => {
         setCapturedImages([]);
     };
     
-    const handleCaptureImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleCaptureImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files;
-        if (files) {
-            Array.from(files).forEach((file) => {
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                    const base64String = reader.result as string;
-                    setCapturedImages((prev) => [...prev, base64String]);
-                };
-                reader.readAsDataURL(file);
-            });
+        if (files && files.length > 0) {
+            try {
+                const compressedImages = await Promise.all(
+                    Array.from(files).map((file) => compressImageFile(file))
+                );
+                setCapturedImages((prev) => [...prev, ...compressedImages]);
+            } catch (error) {
+                const message = getErrorMessage(error);
+                alert(message);
+            }
         }
         e.target.value = '';
     };

@@ -4,6 +4,7 @@ import { myColor } from 'color'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { getErrorMessage } from 'helpers/getErrorMessage'
+import { compressImageFile, createDropboxSharedLink, uploadDataUrlToDropBox } from 'helpers/imageUploadHelper'
 import app from 'axiosConfig'
 import Skeleton from 'react-loading-skeleton'
 import { IoArrowBack } from "react-icons/io5";
@@ -194,17 +195,18 @@ const TransportLineItem = ({data}:{data:ITransportLine}) => {
     }
 
     // --- Xử lý thêm ảnh bổ sung ---
-    const handleCaptureNewImage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const handleCaptureNewImage = async (e: React.ChangeEvent<HTMLInputElement>) => {
         const files = e.target.files;
-        if (files) {
-            Array.from(files).forEach((file) => {
-                const reader = new FileReader();
-                reader.onloadend = () => {
-                    const base64String = reader.result as string;
-                    setNewImages((prev) => [...prev, base64String]);
-                };
-                reader.readAsDataURL(file);
-            });
+        if (files && files.length > 0) {
+            try {
+                const compressedImages = await Promise.all(
+                    Array.from(files).map((file) => compressImageFile(file))
+                );
+                setNewImages((prev) => [...prev, ...compressedImages]);
+            } catch (error) {
+                const message = getErrorMessage(error);
+                alert(message);
+            }
         }
         e.target.value = '';
     };
@@ -220,74 +222,6 @@ const TransportLineItem = ({data}:{data:ITransportLine}) => {
         } catch (error) {
             const message = getErrorMessage(error);
             alert(message);
-            return null;
-        }
-    }
-
-    function generateFileName(dataUrl: string) {
-        const mime = dataUrl.match(/^data:(.*?);base64,/);
-        const ext = mime?.[1]?.split("/")[1] || "jpg";
-        return `${Date.now()}-${Math.random().toString(36).substring(2, 10)}.${ext}`;
-    }
-
-    const upLoadBase64ToDropBox = async (dataUrl: string, accessToken: string) => {
-        try {
-            const base64Data = dataUrl.split(",")[1];
-            const fileName = generateFileName(dataUrl);
-            
-            const binaryString = window.atob(base64Data);
-            const bytes = new Uint8Array(binaryString.length);
-            for (let i = 0; i < binaryString.length; i++) {
-                bytes[i] = binaryString.charCodeAt(i);
-            }
-            const buffer = bytes.buffer;
-            
-            const response = await fetch(
-                "https://content.dropboxapi.com/2/files/upload",
-                {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${accessToken}`,
-                        "Content-Type": "application/octet-stream",
-                        "Dropbox-API-Arg": JSON.stringify({
-                            path: `/images/${fileName}`,
-                            mode: "add",
-                            autorename: true
-                        })
-                    },
-                    body: buffer
-                }
-            );
-            const resData = await response.json();
-            return resData;
-        } catch (error) {
-            alert(error);
-            return null;
-        }
-    }
-
-    const handleShareLink = async (file_path: string, accessToken: string) => {
-        try {
-            const response = await fetch(
-                "https://api.dropboxapi.com/2/sharing/create_shared_link_with_settings",
-                {
-                    method: "POST",
-                    headers: {
-                        Authorization: `Bearer ${accessToken}`,
-                        "Content-Type": "application/json"
-                    },
-                    body: JSON.stringify({
-                        path: file_path,
-                        settings: {
-                            requested_visibility: "public"
-                        }
-                    })
-                }
-            );
-            const resData = await response.json();
-            return resData;
-        } catch (error) {
-            alert(error);
             return null;
         }
     }
@@ -311,7 +245,7 @@ const TransportLineItem = ({data}:{data:ITransportLine}) => {
             // 2. Upload tất cả ảnh lên Dropbox
             const list_of_images_path = await Promise.all(
                 newImages.map(async (image: string) => {
-                    return await upLoadBase64ToDropBox(image, dropBoxAccessToken);
+                    return await uploadDataUrlToDropBox(image, dropBoxAccessToken);
                 })
             );
 
@@ -320,7 +254,7 @@ const TransportLineItem = ({data}:{data:ITransportLine}) => {
                 list_of_images_path
                     .filter((item: any) => item && item.path_display)
                     .map(async (item: any) => {
-                        return await handleShareLink(item.path_display, dropBoxAccessToken);
+                        return await createDropboxSharedLink(item.path_display, dropBoxAccessToken);
                     })
             );
 
@@ -468,6 +402,8 @@ const TransportLineItem = ({data}:{data:ITransportLine}) => {
                                         <img
                                             src={getImageSrc(img)}
                                             alt={img.name || `Ảnh ${index + 1}`}
+                                            loading="lazy"
+                                            decoding="async"
                                             style={{
                                                 width:'100%',height:'100%',
                                                 objectFit:'cover',display:'block',

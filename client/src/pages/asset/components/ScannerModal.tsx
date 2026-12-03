@@ -1,4 +1,4 @@
-import React, { useRef } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { Modal } from 'antd';
 import QrScanner from 'qr-scanner';
 
@@ -11,6 +11,8 @@ interface ScannerModalProps {
 const ScannerModal: React.FC<ScannerModalProps> = ({ open, onCancel, onScan }) => {
     const videoRef = useRef<HTMLVideoElement>(null);
     const scannerRef = useRef<QrScanner | null>(null);
+    const isOpenRef = useRef<boolean>(open);
+    isOpenRef.current = open;
 
     const stopScanner = () => {
         if (scannerRef.current) {
@@ -20,13 +22,22 @@ const ScannerModal: React.FC<ScannerModalProps> = ({ open, onCancel, onScan }) =
         }
     };
 
-    const startScanner = () => {
-        if (!videoRef.current) return;
+    useEffect(() => {
+        return () => {
+            isOpenRef.current = false;
+            stopScanner();
+        };
+    }, []);
 
-        scannerRef.current = new QrScanner(
+    const startScanner = () => {
+        if (!videoRef.current || !isOpenRef.current) return;
+        stopScanner();
+
+        const scanner = new QrScanner(
             videoRef.current,
             (result) => {
-                if (result && result.data) {
+                if (result && result.data && isOpenRef.current) {
+                    isOpenRef.current = false;
                     stopScanner();
                     onScan(result.data);
                 }
@@ -38,12 +49,24 @@ const ScannerModal: React.FC<ScannerModalProps> = ({ open, onCancel, onScan }) =
             }
         );
 
-        scannerRef.current.start().catch((err) => {
-            console.error("Lỗi khi mở camera:", err);
-        });
+        scannerRef.current = scanner;
+
+        scanner
+            .start()
+            .then(() => {
+                // Nếu modal đã đóng trong lúc camera đang khởi tạo, giải phóng ngay stream
+                if (!isOpenRef.current) {
+                    stopScanner();
+                }
+            })
+            .catch((err) => {
+                console.error("Lỗi khi mở camera:", err);
+                stopScanner();
+            });
     };
 
     const handleAfterOpenChange = (isOpen: boolean) => {
+        isOpenRef.current = isOpen;
         if (isOpen) {
             startScanner();
         } else {
